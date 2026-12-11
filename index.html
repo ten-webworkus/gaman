@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>がまん</title>
+<meta name="description" content="ゆっくり振り下ろされる刀を、ぎりぎりまで引きつけてタップ1回で受け止める。どこまで我慢できるかを競う、真剣白刃取りのブラウザゲーム。">
+<meta property="og:title" content="がまん">
+<meta property="og:description" content="ゆっくり迫る刀を、ぎりぎりまで引きつけて受け止めろ。操作はタップ1回だけ。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ten-webworkus.github.io/gaman/">
+<meta property="og:image" content="https://ten-webworkus.github.io/gaman/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="がまん">
+<meta name="twitter:description" content="ゆっくり迫る刀を、ぎりぎりまで引きつけて受け止めろ。操作はタップ1回だけ。">
+<meta name="twitter:image" content="https://ten-webworkus.github.io/gaman/og.jpg">
+<meta name="theme-color" content="#120d0a">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+/* VOICE: 静かな緊張感、時代劇の一瞬
+   IDEA: 道場の一騎打ち、スローモーションの一撃
+   PICTURE: 侍の全身と、自分の両手の一人称視点
+   COLOUR and TYPE: 墨色・生成り・朱、明朝体
+   LAYOUT: 縦長キャンバスを中央に、全画面 */
+html,body{margin:0;height:100%;background:#120d0a;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;-webkit-tap-highlight-color:transparent}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+{
+const W = 540, H = 960, CX = 270;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let scale = 1;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function resize() {
+  const dpr = clamp(window.devicePixelRatio || 1, 2, 3);
+  scale = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = W * scale + 'px';
+  cv.style.height = H * scale + 'px';
+  cv.width = Math.round(W * scale * dpr);
+  cv.height = Math.round(H * scale * dpr);
+  ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+const FONT = '"Hiragino Mincho ProN","Yu Mincho","YuMincho","Noto Serif JP","Noto Serif CJK JP","MS PMincho",serif';
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t * t * (3 - 2 * t);
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- 記録 ---------- */
+const BEST_KEY = 'gaman';
+let best = null;
+try { const v = localStorage.getItem(BEST_KEY); if (v !== null) best = parseFloat(v); } catch (e) {}
+function saveBest(v) { best = v; try { localStorage.setItem(BEST_KEY, String(v)); } catch (e) {} }
+
+/* ---------- 音 ---------- */
+let ac = null, master = null;
+function initAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    master = ac.createGain(); master.gain.value = 0.8; master.connect(ac.destination);
+  } catch (e) { ac = null; }
+}
+function noiseBuf(dur) {
+  const b = ac.createBuffer(1, Math.floor(ac.sampleRate * dur), ac.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+function thump(vol) {
+  if (!ac) return;
+  const t = ac.currentTime;
+  [[0, 1], [0.16, 0.7]].forEach(([dt, k]) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(70, t + dt); o.frequency.exponentialRampToValueAtTime(38, t + dt + 0.15);
+    g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(vol * k, t + dt + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.2);
+    o.connect(g); g.connect(master); o.start(t + dt); o.stop(t + dt + 0.25);
+  });
+}
+function kin() {
+  if (!ac) return;
+  const t = ac.currentTime;
+  [2200, 3310, 4870, 6120].forEach((f, i) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.25 / (i + 1), t); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.6 - i * 0.25);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 1.7);
+  });
+  burst(0.08, 0.5, 3000);
+}
+function burst(dur, vol, freq, type = 'highpass') {
+  if (!ac) return;
+  const t = ac.currentTime, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = noiseBuf(dur); f.type = type; f.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(master); s.start(t);
+}
+function slashSound() {
+  if (!ac) return;
+  const t = ac.currentTime, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = noiseBuf(0.45); f.type = 'bandpass'; f.Q.value = 2;
+  f.frequency.setValueAtTime(5000, t); f.frequency.exponentialRampToValueAtTime(300, t + 0.4);
+  g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+  s.connect(f); f.connect(g); g.connect(master); s.start(t);
+  const o = ac.createOscillator(), g2 = ac.createGain();
+  o.frequency.setValueAtTime(90, t + 0.05); o.frequency.exponentialRampToValueAtTime(30, t + 0.6);
+  g2.gain.setValueAtTime(0.7, t + 0.05); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+  o.connect(g2); g2.connect(master); o.start(t + 0.05); o.stop(t + 0.75);
+}
+
+/* ---------- 背景(道場)は一度だけ描く ---------- */
+const bg = document.createElement('canvas'); bg.width = W * 2; bg.height = H * 2;
+function drawDojo() {
+  const g = bg.getContext('2d'); g.setTransform(2, 0, 0, 2, 0, 0); g.clearRect(0, 0, W, H);
+  const HOR = 600;
+  let gr = g.createLinearGradient(0, 0, 0, HOR);
+  gr.addColorStop(0, '#2a1d14'); gr.addColorStop(0.25, '#4a3524'); gr.addColorStop(1, '#5d4630');
+  g.fillStyle = gr; g.fillRect(0, 0, W, HOR);
+  // 障子
+  for (let i = 0; i < 4; i++) {
+    const x0 = 20 + i * 128, w = 116;
+    let pg = g.createLinearGradient(0, 150, 0, HOR);
+    pg.addColorStop(0, '#e9dcc0'); pg.addColorStop(1, '#c9b48d');
+    g.fillStyle = pg; g.fillRect(x0, 150, w, HOR - 150);
+    g.strokeStyle = 'rgba(90,60,35,.55)'; g.lineWidth = 2;
+    for (let c = 1; c < 3; c++) { g.beginPath(); g.moveTo(x0 + w * c / 3, 150); g.lineTo(x0 + w * c / 3, HOR); g.stroke(); }
+    for (let r = 1; r < 6; r++) { g.beginPath(); g.moveTo(x0, 150 + r * 75); g.lineTo(x0 + w, 150 + r * 75); g.stroke(); }
+    g.strokeStyle = '#3a2516'; g.lineWidth = 5; g.strokeRect(x0, 150, w, HOR - 150);
+  }
+  // 柱と長押
+  g.fillStyle = '#2b1a0f';
+  [10, 266, 522].forEach(x => g.fillRect(x, 0, 16, HOR));
+  g.fillRect(0, 128, W, 24);
+  g.fillStyle = 'rgba(255,220,170,.12)'; g.fillRect(0, 128, W, 3);
+  // 掛け軸
+  g.fillStyle = '#1e140c'; g.fillRect(400, 168, 70, 6);
+  g.fillStyle = '#efe4c8'; g.fillRect(406, 174, 58, 190);
+  g.fillStyle = '#6b4a2a'; g.fillRect(406, 174, 58, 14); g.fillRect(406, 350, 58, 14);
+  g.fillStyle = '#1b1410'; g.font = 'bold 44px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('忍', 435, 268);
+  // 床
+  gr = g.createLinearGradient(0, HOR, 0, H);
+  gr.addColorStop(0, '#6a4426'); gr.addColorStop(1, '#3a2312');
+  g.fillStyle = gr; g.fillRect(0, HOR, W, H - HOR);
+  g.strokeStyle = 'rgba(30,15,5,.45)'; g.lineWidth = 1.5;
+  for (let i = -14; i <= 14; i++) { g.beginPath(); g.moveTo(CX + i * 24, HOR); g.lineTo(CX + i * 120, H); g.stroke(); }
+  g.fillStyle = 'rgba(255,230,190,.08)';
+  g.beginPath(); g.ellipse(CX, 760, 260, 70, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#24160c'; g.fillRect(0, HOR - 6, W, 8);
+  // 光
+  const rg = g.createRadialGradient(CX, 380, 40, CX, 420, 520);
+  rg.addColorStop(0, 'rgba(255,210,150,.10)'); rg.addColorStop(1, 'rgba(0,0,0,.55)');
+  g.fillStyle = rg; g.fillRect(0, 0, W, H);
+}
+drawDojo();
+
+/* ---------- 相手(侍) ---------- */
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+function drawSamurai(G, face, bob) {
+  const oy = bob;
+  ctx.save(); ctx.translate(0, oy);
+  // 影
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(CX, 905 - oy, 120, 18, 0, 0, Math.PI * 2); ctx.fill();
+  // 足
+  ctx.fillStyle = '#ece6da';
+  rr(CX - 70, 884, 46, 18, 8); ctx.fill(); rr(CX + 24, 884, 46, 18, 8); ctx.fill();
+  // 袴
+  let gr = ctx.createLinearGradient(CX - 110, 0, CX + 110, 0);
+  gr.addColorStop(0, '#16182a'); gr.addColorStop(0.5, '#2c3050'); gr.addColorStop(1, '#14162a');
+  ctx.fillStyle = gr;
+  ctx.beginPath(); ctx.moveTo(CX - 60, 592); ctx.lineTo(CX + 60, 592); ctx.lineTo(CX + 112, 892); ctx.lineTo(CX - 112, 892); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 2;
+  [-0.6, -0.25, 0.1, 0.45].forEach(k => { ctx.beginPath(); ctx.moveTo(CX + k * 60, 600); ctx.lineTo(CX + k * 112, 890); ctx.stroke(); });
+  ctx.beginPath(); ctx.moveTo(CX, 700); ctx.lineTo(CX, 892); ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 3; ctx.stroke();
+  // 胴(着物)
+  gr = ctx.createLinearGradient(CX - 75, 0, CX + 75, 0);
+  gr.addColorStop(0, '#3b2a22'); gr.addColorStop(0.5, '#6e4d3a'); gr.addColorStop(1, '#3a2820');
+  ctx.fillStyle = gr;
+  ctx.beginPath(); ctx.moveTo(CX - 72, 432); ctx.quadraticCurveTo(CX, 418, CX + 72, 432);
+  ctx.lineTo(CX + 60, 598); ctx.lineTo(CX - 60, 598); ctx.closePath(); ctx.fill();
+  // 襟
+  ctx.fillStyle = '#e9e2d2';
+  ctx.beginPath(); ctx.moveTo(CX - 22, 424); ctx.lineTo(CX + 8, 520); ctx.lineTo(CX + 20, 512); ctx.lineTo(CX - 6, 424); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(CX + 22, 424); ctx.lineTo(CX - 4, 500); ctx.lineTo(CX - 14, 494); ctx.lineTo(CX + 8, 424); ctx.closePath(); ctx.fill();
+  // 帯
+  ctx.fillStyle = '#8a1d1d'; rr(CX - 62, 572, 124, 26, 4); ctx.fill();
+  // 首・頭
+  ctx.fillStyle = '#d7a478'; ctx.fillRect(CX - 14, 396, 28, 32);
+  const hy = 370;
+  ctx.fillStyle = '#e2b088'; ctx.beginPath(); ctx.ellipse(CX, hy, 31, 37, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#15100c';
+  ctx.beginPath(); ctx.ellipse(CX, hy - 18, 33, 24, 0, Math.PI, 0); ctx.fill();
+  ctx.fillRect(CX - 33, hy - 20, 7, 22); ctx.fillRect(CX + 26, hy - 20, 7, 22);
+  rr(CX - 8, hy - 58, 16, 22, 6); ctx.fill(); // 髷
+  // 鉢巻
+  ctx.fillStyle = '#f4f0e6'; ctx.fillRect(CX - 33, hy - 20, 66, 10);
+  ctx.beginPath(); ctx.moveTo(CX + 30, hy - 17); ctx.quadraticCurveTo(CX + 52, hy - 22 + Math.sin(T * 3) * 4, CX + 62, hy - 4); ctx.lineTo(CX + 56, hy); ctx.quadraticCurveTo(CX + 46, hy - 12, CX + 30, hy - 10); ctx.fill();
+  ctx.fillStyle = '#b22222'; ctx.beginPath(); ctx.arc(CX, hy - 15, 5, 0, Math.PI * 2); ctx.fill();
+  // 顔
+  ctx.strokeStyle = '#1b120c'; ctx.fillStyle = '#1b120c'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  if (face === 'shock') {
+    ctx.fillStyle = '#fff'; [-12, 12].forEach(dx => { ctx.beginPath(); ctx.arc(CX + dx, hy + 2, 6, 0, Math.PI * 2); ctx.fill(); });
+    ctx.fillStyle = '#111'; [-12, 12].forEach(dx => { ctx.beginPath(); ctx.arc(CX + dx, hy + 2, 2, 0, Math.PI * 2); ctx.fill(); });
+    ctx.beginPath(); ctx.moveTo(CX - 20, hy - 12); ctx.lineTo(CX - 6, hy - 9); ctx.moveTo(CX + 20, hy - 12); ctx.lineTo(CX + 6, hy - 9); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(CX, hy + 22, 6, 8, 0, 0, Math.PI * 2); ctx.fillStyle = '#3a0e0e'; ctx.fill();
+    ctx.fillStyle = 'rgba(160,210,255,.9)'; ctx.beginPath(); ctx.moveTo(CX + 30, hy - 8); ctx.quadraticCurveTo(CX + 36, hy + 4, CX + 30, hy + 8); ctx.quadraticCurveTo(CX + 24, hy + 4, CX + 30, hy - 8); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.moveTo(CX - 22, hy - 9); ctx.lineTo(CX - 6, hy - 2); ctx.moveTo(CX + 22, hy - 9); ctx.lineTo(CX + 6, hy - 2); ctx.stroke();
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(CX - 18, hy + 4); ctx.lineTo(CX - 7, hy + 5); ctx.moveTo(CX + 18, hy + 4); ctx.lineTo(CX + 7, hy + 5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(CX - 10, hy + 22); ctx.lineTo(CX + 10, hy + 22); ctx.stroke();
+  }
+  ctx.restore();
+  // 腕(肩から柄へ)
+  const shL = { x: CX - 66, y: 440 + oy }, shR = { x: CX + 66, y: 440 + oy };
+  const hands = [{ x: G.x - 2, y: G.y + 20 }, { x: G.x + 2, y: G.y + 48 }];
+  [[shL, hands[1], -1], [shR, hands[0], 1]].forEach(([s, h, side]) => {
+    const raised = clamp((440 - G.y) / 270, 0, 1);
+    const ex = (s.x + h.x) / 2 + side * lerp(14, 52, raised), ey = (s.y + h.y) / 2 + lerp(18, 0, raised);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#5b3f30'; ctx.lineWidth = 40;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.strokeStyle = '#d29d72'; ctx.lineWidth = 20;
+    ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(h.x, h.y); ctx.stroke();
+  });
+  return hands;
+}
+
+/* ---------- 刀 ---------- */
+// 柄(つか)の位置 G と 切っ先 Tp。切っ先側ほど手前で太く見える
+function drawSword(G, Tp, wTip, hands) {
+  // 柄
+  ctx.lineCap = 'butt';
+  ctx.strokeStyle = '#1d1512'; ctx.lineWidth = 16;
+  ctx.beginPath(); ctx.moveTo(G.x, G.y); ctx.lineTo(G.x, G.y + 66); ctx.stroke();
+  ctx.strokeStyle = '#d8cfb8'; ctx.lineWidth = 1.5;
+  for (let i = 0; i < 6; i++) { const y = G.y + 6 + i * 10; ctx.beginPath(); ctx.moveTo(G.x - 7, y); ctx.lineTo(G.x + 7, y + 6); ctx.moveTo(G.x + 7, y); ctx.lineTo(G.x - 7, y + 6); ctx.stroke(); }
+  // 手(拳)
+  hands.forEach(h => { ctx.fillStyle = '#c99268'; rr(h.x - 15, h.y - 12, 30, 24, 9); ctx.fill(); ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fillRect(h.x - 15, h.y + 4, 30, 3); });
+  // 刃
+  const wG = 7;
+  const up = Tp.y < G.y; // 切っ先が上
+  const kis = Math.min(wTip * 0.9, Math.abs(G.y - Tp.y) * 0.3); // 切っ先の長さ
+  const dir = up ? 1 : -1;
+  ctx.beginPath();
+  ctx.moveTo(G.x - wG, G.y); ctx.lineTo(Tp.x - wTip, Tp.y + dir * kis);
+  ctx.lineTo(Tp.x + wTip * 0.35, Tp.y); ctx.lineTo(Tp.x + wTip, Tp.y + dir * kis * 0.3);
+  ctx.lineTo(G.x + wG, G.y); ctx.closePath();
+  const gr = ctx.createLinearGradient(Tp.x - wTip, 0, Tp.x + wTip, 0);
+  gr.addColorStop(0, '#8d97a3'); gr.addColorStop(0.42, '#eef3f8'); gr.addColorStop(0.5, '#ffffff'); gr.addColorStop(0.58, '#c4ccd6'); gr.addColorStop(1, '#6f7884');
+  ctx.fillStyle = gr; ctx.fill();
+  ctx.strokeStyle = 'rgba(40,45,55,.6)'; ctx.lineWidth = 1.2; ctx.stroke();
+  // 鎬筋
+  ctx.strokeStyle = 'rgba(120,130,145,.8)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(G.x + 1, G.y); ctx.lineTo(Tp.x + wTip * 0.15, Tp.y + dir * kis); ctx.lineTo(Tp.x + wTip * 0.35, Tp.y); ctx.stroke();
+  // 刃文
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 14; i++) {
+    const t = i / 14, y = lerp(G.y, Tp.y + dir * kis, t), w = lerp(wG, wTip, t);
+    const x = lerp(G.x, Tp.x, t) - w * (0.55 + 0.12 * Math.sin(i * 1.7));
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  // 鍔
+  ctx.fillStyle = '#2a2018'; ctx.beginPath(); ctx.ellipse(G.x, G.y, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#a5874a'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+// 刃のある高さでの半幅
+function bladeHalfAt(G, Tp, wTip, y) {
+  const t = clamp((y - G.y) / (Tp.y - G.y), 0, 1);
+  return lerp(7, wTip, t);
+}
+
+/* ---------- 自分の手 ---------- */
+const HAND_TOP = 196, HAND_BOT = 380, HAND_GAP = 108; // 中央から手の内側までの距離
+function drawMyHand(side, innerX, tremble) {
+  // side: -1 左手, 1 右手。innerX は手のひら(内側)のx
+  ctx.save();
+  const s = side;
+  const jx = Math.sin(T * 37 + s) * tremble, jy = Math.cos(T * 29 + s) * tremble;
+  ctx.translate(innerX + jx, jy);
+  ctx.scale(-s, 1); // 内側が +x 方向になるよう左右反転
+  // 前腕と袖
+  ctx.fillStyle = '#d9a57c';
+  ctx.beginPath(); ctx.moveTo(-8, HAND_BOT - 10); ctx.lineTo(-78, HAND_BOT - 4); ctx.lineTo(-200, H + 10); ctx.lineTo(-56, H + 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#f1ece1';
+  ctx.beginPath(); ctx.moveTo(-44, 730); ctx.quadraticCurveTo(-110, 712, -150, 700); ctx.lineTo(-300, H + 10); ctx.lineTo(-20, H + 10); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.12)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-80, 780); ctx.lineTo(-120, 920); ctx.stroke();
+  // 手のひら(横から)
+  let gr = ctx.createLinearGradient(-90, 0, 0, 0);
+  gr.addColorStop(0, '#b97b55'); gr.addColorStop(0.7, '#e6b48c'); gr.addColorStop(1, '#f0c59f');
+  ctx.fillStyle = gr;
+  ctx.beginPath();
+  ctx.moveTo(-8, HAND_BOT);
+  ctx.quadraticCurveTo(4, 320, 0, 270);
+  ctx.lineTo(-2, HAND_TOP + 18);
+  ctx.quadraticCurveTo(-6, HAND_TOP - 4, -24, HAND_TOP);
+  ctx.lineTo(-50, HAND_TOP + 10);
+  ctx.quadraticCurveTo(-64, 240, -66, 280);
+  ctx.quadraticCurveTo(-86, 330, -80, HAND_BOT);
+  ctx.closePath(); ctx.fill();
+  // 指の筋
+  ctx.strokeStyle = 'rgba(120,70,45,.45)'; ctx.lineWidth = 1.6;
+  [-16, -30, -42].forEach((x, i) => { ctx.beginPath(); ctx.moveTo(x, HAND_TOP + 6 + i * 4); ctx.quadraticCurveTo(x - 4, 240, x - 8, 268); ctx.stroke(); });
+  // 爪
+  ctx.fillStyle = 'rgba(255,225,205,.7)'; rr(-18, HAND_TOP + 2, 12, 9, 4); ctx.fill();
+  // 親指(手前)
+  gr = ctx.createLinearGradient(-60, 0, 0, 0);
+  gr.addColorStop(0, '#d39a72'); gr.addColorStop(1, '#f3caa6');
+  ctx.fillStyle = gr;
+  ctx.beginPath(); ctx.moveTo(-14, 318); ctx.quadraticCurveTo(-2, 290, -6, 262); ctx.quadraticCurveTo(-14, 250, -24, 262);
+  ctx.quadraticCurveTo(-34, 300, -52, 336); ctx.quadraticCurveTo(-30, 344, -14, 318); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,70,45,.35)'; ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------- ゲーム状態 ---------- */
+let T = 0;            // 経過時間(全体)
+let scene = 'title';  // title, game, result
+let st = null;        // 1プレイの状態
+let shake = 0, flash = 0, flashColor = '#fff';
+const dust = Array.from({ length: 36 }, () => ({ x: rnd(0, W), y: rnd(0, H), r: rnd(0.8, 2.4), v: rnd(2, 8), a: rnd(0.15, 0.45) }));
+
+const TIP0 = -40, TIP1 = 372;               // 切っ先の高さ: 振りかぶり → 額
+const P_START = (HAND_TOP + 10 - TIP0) / (TIP1 - TIP0); // 両手の間に入る位置
+const P_END = (HAND_TOP + 66 - TIP0) / (TIP1 - TIP0);   // ここを過ぎたら取れない(加速して斬られる)
+const MAX_CM = 20;
+
+function swordPose(p) {
+  const G = { x: CX, y: lerp(166, 590, clamp(p, 0, 1)) };
+  const Tp = { x: CX, y: lerp(TIP0, TIP1, p) };
+  const wTip = 11 + 44 * Math.pow(clamp(p, 0, 1), 2);
+  return { G, Tp, wTip };
+}
+function newRound() {
+  st = {
+    phase: 'ready', t: 0, wait: rnd(1.6, 3.0),
+    p: 0, raise: 0, seg: null, segLeft: 0, beat: 0,
+    handOffset: 0, result: null, cm: null, fx: 0, sparks: [], winRate: rnd(0.13, 0.19), strikeV: 0
+  };
+}
+function nextSeg() {
+  const s = st;
+  if (s.p >= P_START - 0.005) { s.seg = { type: 'window', rate: s.winRate }; s.segLeft = 99; return; }
+  if (s.seg && s.seg.type !== 'pause' && Math.random() < 0.34 && s.p > 0.12) {
+    s.seg = { type: 'pause', rate: 0 }; s.segLeft = rnd(0.35, 1.4);
+  } else if (Math.random() < 0.13 && s.p > 0.3 && s.p < P_START - 0.08) {
+    s.seg = { type: 'lunge', rate: rnd(0.22, 0.3) }; s.segLeft = rnd(0.12, 0.22);
+  } else {
+    const far = s.p < 0.3;
+    s.seg = { type: 'move', rate: far ? rnd(0.12, 0.2) : rnd(0.055, 0.15) }; s.segLeft = rnd(0.45, 1.3);
+  }
+}
+
+function tap() {
+  initAudio();
+  if (scene !== 'game' || !st || st.phase !== 'descend') return;
+  if (st.p > P_END) { hitPlayer('late'); return; }
+  if (st.p >= P_START) {
+    st.phase = 'caught'; st.t = 0;
+    st.cm = Math.max(0.1, (P_END - st.p) / (P_END - P_START) * MAX_CM);
+    kin(); shake = 10; flash = 0.9; flashColor = '#fff';
+    const { G, Tp, wTip } = swordPose(st.p);
+    const y = clamp(Tp.y - 10, HAND_TOP + 10, HAND_BOT - 30);
+    st.clampHalf = bladeHalfAt(G, Tp, wTip, y);
+    for (let i = 0; i < 26; i++) { const a = rnd(0, Math.PI * 2), v = rnd(120, 420); st.sparks.push({ x: CX + (i % 2 ? 1 : -1) * st.clampHalf, y: rnd(HAND_TOP + 20, HAND_BOT - 40), vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rnd(0.3, 0.7) }); }
+  } else {
+    st.phase = 'miss'; st.t = 0;
+    burst(0.12, 0.8, 1200, 'bandpass');
+  }
+}
+addEventListener('contextmenu', e => e.preventDefault());
+// iOS など、タップ終了時でないと音が鳴らない端末向け
+['touchend', 'click'].forEach(ev => addEventListener(ev, () => { initAudio(); }, { passive: true }));
+addEventListener('pointerdown', e => {
+  if (e.button > 0) return;
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale;
+  if (scene === 'title') return titleTap(x, y);
+  if (scene === 'result') return resultTap(x, y);
+  tap();
+});
+addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); if (scene === 'game') tap(); else if (scene === 'result' && st && st.t > 0.8) startGame(); else if (scene === 'title') startGame(); } });
+
+function startGame() { initAudio(); scene = 'game'; newRound(); }
+function hitPlayer(reason) {
+  st.phase = 'hit'; st.t = 0; st.result = reason;
+  slashSound(); shake = 22; flash = 1; flashColor = '#fff';
+}
+
+function update(dt) {
+  T += dt;
+  shake *= Math.pow(0.02, dt); flash = Math.max(0, flash - dt * 2.2);
+  dust.forEach(d => { d.y += d.v * dt; d.x += Math.sin(T * 0.5 + d.y * 0.02) * 4 * dt; if (d.y > H) { d.y = -5; d.x = rnd(0, W); } });
+  if (scene !== 'game' && scene !== 'result') return;
+  const s = st; s.t += dt;
+  s.sparks.forEach(k => { k.x += k.vx * dt; k.y += k.vy * dt; k.vy += 600 * dt; k.life -= dt; });
+  s.sparks = s.sparks.filter(k => k.life > 0);
+  if (scene === 'result') return;
+  if (s.phase === 'ready') {
+    s.raise = Math.min(1, s.raise + dt * 1.1);
+    if (s.t > s.wait) { s.phase = 'descend'; s.t = 0; nextSeg(); }
+  } else if (s.phase === 'descend') {
+    if (s.p > P_END) {
+      // 取れる瞬間を過ぎたら一気に振り下ろす
+      if (!s.strikeV) { s.strikeV = s.winRate; burst(0.25, 0.5, 2500, 'bandpass'); }
+      s.strikeV += 7 * dt; s.p += s.strikeV * dt;
+    } else {
+      if (s.p >= P_START && s.seg.type !== 'window') nextSeg();
+      s.segLeft -= dt; if (s.segLeft <= 0) nextSeg();
+      s.p = Math.min(s.p + s.seg.rate * dt, s.seg.type === 'window' ? 1 : Math.max(s.p, P_START));
+      s.beat -= dt;
+      if (s.beat <= 0) { thump(lerp(0.25, 0.9, s.p)); s.beat = lerp(1.05, 0.36, s.p); }
+    }
+    if (s.p >= 1) { s.p = 1; hitPlayer('late'); }
+  } else if (s.phase === 'miss') {
+    s.handOffset = s.t < 0.12 ? s.t / 0.12 : Math.max(0, 1 - (s.t - 0.12) * 3);
+    if (s.t > 0.25) { s.p = Math.min(1, s.p + dt * 2.6); if (s.p >= 1) hitPlayer('early'); }
+  } else if (s.phase === 'caught') {
+    s.handOffset = Math.min(1, s.t / 0.06);
+    if (s.t > 1.7) { finish(); }
+  } else if (s.phase === 'hit') {
+    if (s.t > 1.5) finish();
+  }
+}
+function finish() {
+  scene = 'result'; st.t = 0;
+  if (st.phase === 'caught') { st.newBest = best === null || st.cm < best; if (st.newBest) saveBest(st.cm); }
+}
+
+function rank(cm) {
+  if (cm <= 1.5) return ['神の領域', '刃は額に触れんばかり。もはや人の業ではない'];
+  if (cm <= 4) return ['剣聖', '紙一重の見切り。見事なり'];
+  if (cm <= 8) return ['達人', '落ち着き払った白刃取り'];
+  if (cm <= 12) return ['侍', 'まだ我慢できたはず'];
+  if (cm <= 16) return ['見習い', '少し焦ったか'];
+  return ['臆病者', '刀が怖くて仕方がない'];
+}
+
+/* ---------- 描画 ---------- */
+function drawStage() {
+  const s = st;
+  const pre = scene === 'title' ? 1 : (s.phase === 'ready' ? ease(s.raise) : 1);
+  let pose;
+  if (scene === 'title' || s.phase === 'ready') {
+    // 中段 → 振りかぶり
+    const G = { x: CX, y: lerp(480, 166, pre) }, Tp = { x: CX, y: lerp(250, TIP0, pre) };
+    pose = { G, Tp, wTip: 11 };
+  } else pose = swordPose(s.p);
+  const face = (scene !== 'title' && (s.phase === 'caught' || (scene === 'result' && s.result === null))) ? 'shock' : 'calm';
+  const bob = Math.sin(T * 1.6) * 2;
+  const hands = drawSamurai(pose.G, face, bob);
+  drawSword(pose.G, pose.Tp, pose.wTip, hands);
+  // 自分の手
+  let off = 0, target = HAND_GAP;
+  if (scene !== 'title' && s) {
+    if (s.phase === 'caught' || (scene === 'result' && s.result === null)) target = s.clampHalf + 1, off = scene === 'result' ? 1 : s.handOffset;
+    else if (s.phase === 'miss') target = 0, off = s.handOffset;
+  }
+  const gap = lerp(HAND_GAP, target, off);
+  const trem = scene === 'game' && s.phase === 'descend' ? lerp(0.3, 2.2, s.p) : 0.3;
+  drawMyHand(-1, CX - gap, trem);
+  drawMyHand(1, CX + gap, trem);
+  return pose;
+}
+
+function vignette(k, red) {
+  const g = ctx.createRadialGradient(CX, H * 0.42, H * lerp(0.5, 0.25, k), CX, H * 0.45, H * 0.75);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, red ? `rgba(60,0,0,${0.55 + k * 0.35})` : `rgba(0,0,0,${0.45 + k * 0.4})`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function text(str, x, y, size, color, opts = {}) {
+  ctx.font = `${opts.weight || 'bold'} ${size}px ${FONT}`;
+  ctx.textAlign = opts.align || 'center'; ctx.textBaseline = 'middle';
+  if (opts.stroke) { ctx.lineWidth = opts.stroke; ctx.strokeStyle = opts.strokeColor || 'rgba(0,0,0,.8)'; ctx.lineJoin = 'round'; ctx.strokeText(str, x, y); }
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+function button(label, x, y, w, h, primary) {
+  ctx.fillStyle = primary ? '#a8231e' : 'rgba(20,14,10,.75)';
+  rr(x - w / 2, y - h / 2, w, h, 6); ctx.fill();
+  ctx.strokeStyle = primary ? '#e9c27a' : 'rgba(233,220,192,.5)'; ctx.lineWidth = 2; ctx.stroke();
+  text(label, x, y + 1, 24, '#f4ead4');
+}
+const inBox = (x, y, bx, by, w, h) => Math.abs(x - bx) < w / 2 && Math.abs(y - by) < h / 2;
+
+function drawTitle() {
+  ctx.drawImage(bg, 0, 0, W, H);
+  drawStage();
+  ctx.fillStyle = 'rgba(10,6,4,.62)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(244,234,212,.9)'; rr(14, 16, 168, 40, 20); ctx.fill();
+  text('◀ Ten games に戻る', 98, 37, 15, '#2a1d14');
+  text('がまん', CX, 190, 112, '#f4ead4', { stroke: 10 });
+  ctx.fillStyle = '#a8231e'; ctx.beginPath(); ctx.arc(CX + 168, 130, 22, 0, Math.PI * 2); ctx.fill();
+  text('忍', CX + 168, 131, 26, '#f4ead4');
+  text('どこまで 我慢 できるか', CX, 280, 26, '#d9c9a6', { weight: 'normal' });
+  text('操作は 画面を1回タップ するだけ', CX, 316, 18, '#b9a988', { weight: 'normal' });
+  // モード
+  ctx.fillStyle = 'rgba(168,35,30,.92)';
+  rr(70, 480 - 44, 400, 88, 8); ctx.fill();
+  ctx.strokeStyle = '#e9c27a'; ctx.lineWidth = 2; ctx.stroke();
+  text('真剣白刃取り', CX, 480, 38, '#f4ead4');
+  if (best !== null) text(`自己ベスト　額まで ${best.toFixed(1)} cm`, CX, 640, 20, '#e9c27a', { weight: 'normal' });
+  const a = 0.55 + 0.45 * Math.sin(T * 3);
+  text('タップして始める', CX, 760, 20, `rgba(244,234,212,${a})`, { weight: 'normal' });
+}
+function titleTap(x, y) {
+  if (inBox(x, y, 98, 36, 176, 50)) { location.href = 'https://ten-webworkus.github.io/'; return; }
+  startGame();
+}
+
+function drawGame() {
+  const s = st;
+  const sx = (Math.random() - 0.5) * shake, sy = (Math.random() - 0.5) * shake;
+  ctx.save(); ctx.translate(sx, sy);
+  // スロー演出: 近づくほどわずかに寄る
+  const z = scene === 'game' && s.phase === 'descend' ? 1 + s.p * 0.04 : (s.phase === 'ready' ? 1 : 1.04);
+  ctx.translate(CX, H * 0.4); ctx.scale(z, z); ctx.translate(-CX, -H * 0.4);
+  ctx.drawImage(bg, 0, 0, W, H);
+  const pose = drawStage();
+  ctx.restore();
+  // 塵(スローモーション感)
+  dust.forEach(d => { ctx.fillStyle = `rgba(255,236,200,${d.a})`; ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill(); });
+  // 火花
+  s.sparks.forEach(k => { ctx.strokeStyle = `rgba(255,240,190,${clamp(k.life * 2, 0, 1)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(k.x, k.y); ctx.lineTo(k.x - k.vx * 0.03, k.y - k.vy * 0.03); ctx.stroke(); });
+  const k = s.phase === 'descend' ? s.p : (s.phase === 'ready' ? 0 : 0.6);
+  vignette(k, s.phase === 'hit' || s.result);
+  // スロー表示の帯
+  ctx.fillStyle = '#000'; const bar = s.phase === 'descend' ? 34 : (s.phase === 'ready' ? 34 * ease(clamp(s.t / 0.6, 0, 1)) : 34);
+  ctx.fillRect(0, 0, W, bar); ctx.fillRect(0, H - bar, W, bar);
+  if (scene === 'game' && s.phase === 'ready') {
+    const a = clamp(s.t / 0.4, 0, 1) * clamp((s.wait - s.t) / 0.3, 0, 1);
+    text(s.t < s.wait * 0.55 ? 'いざ、尋常に……' : '勝負！', CX, 520, s.t < s.wait * 0.55 ? 34 : 56, `rgba(244,234,212,${a})`, { stroke: 6 });
+    text('刀が両手の間に入った一瞬をタップで受け止めろ', CX, 640, 18, `rgba(233,220,192,${a})`, { weight: 'normal', stroke: 4 });
+    text('その先は一気に斬られる。ぎりぎりを見極めよ', CX, 670, 18, `rgba(233,220,192,${a})`, { weight: 'normal', stroke: 4 });
+  }
+  if (s.phase === 'miss' && s.t < 0.5) text('空振り！', CX, 560, 48, '#f4ead4', { stroke: 8 });
+  if (scene === 'game' && s.phase === 'caught') {
+    const a = clamp(s.t / 0.15, 0, 1);
+    text('取った！', CX, 560, 70, `rgba(244,234,212,${a})`, { stroke: 10 });
+  }
+  if (s.phase === 'hit' || (scene === 'result' && s.result)) drawSlash(s.phase === 'hit' ? s.t : 2);
+  if (flash > 0) { ctx.fillStyle = flashColor; ctx.globalAlpha = Math.min(1, flash); ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+  if (scene === 'result') drawResult();
+}
+function drawSlash(t) {
+  const k = clamp(t / 0.18, 0, 1);
+  ctx.fillStyle = `rgba(110,0,0,${0.55 * clamp(t / 0.4, 0, 1)})`; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 10 * (1 - clamp((t - 0.2) / 0.6, 0, 0.7)); ctx.lineCap = 'round';
+  ctx.shadowColor = '#ff2a2a'; ctx.shadowBlur = 30;
+  ctx.beginPath(); ctx.moveTo(CX, 40); ctx.lineTo(CX, lerp(40, H - 40, k)); ctx.stroke();
+  ctx.restore();
+  if (t > 0.3) text('斬', CX, 480, 220, `rgba(200,20,20,${clamp((t - 0.3) / 0.3, 0, 0.92)})`, { stroke: 12, strokeColor: 'rgba(0,0,0,.6)' });
+}
+const SHARE_URL = "https://ten-webworkus.github.io/gaman/";
+function shareText() {
+  const s = st;
+  if (s.result === null && s.cm !== null) return `がまん（真剣白刃取り）で、額まで${s.cm.toFixed(1)}cmで刀を受け止めた！【${rank(s.cm)[0]}】\n#がまん #ブラウザゲーム`;
+  if (s.result === 'early') return 'がまん（真剣白刃取り）で、我慢できずに早まって斬られた…\n#がまん #ブラウザゲーム';
+  return 'がまん（真剣白刃取り）で、我慢しすぎて斬られた…\n#がまん #ブラウザゲーム';
+}
+const RB = { again: [CX - 92, 630, 168, 68], post: [CX + 92, 630, 168, 68], title: [CX, 718, 300, 56] };
+function drawResult() {
+  const s = st, a = clamp(s.t / 0.4, 0, 1);
+  ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(8,5,3,.72)'; ctx.fillRect(0, 0, W, H);
+  if (s.result === null) {
+    const [r, msg] = rank(s.cm);
+    text('見切った', CX, 140, 40, '#d9c9a6');
+    text('額まで あと', CX, 215, 26, '#d9c9a6', { weight: 'normal' });
+    text(s.cm.toFixed(1), CX - 30, 300, 110, '#f4ead4', { stroke: 6 });
+    text('cm', CX + 110, 320, 34, '#f4ead4', { weight: 'normal', align: 'left' });
+    ctx.fillStyle = '#a8231e'; rr(CX - 130, 380, 260, 74, 6); ctx.fill();
+    text(r, CX, 418, 44, '#f4ead4');
+    text(msg, CX, 492, 20, '#d9c9a6', { weight: 'normal' });
+    if (s.newBest) text('自己ベスト更新！', CX, 538, 24, '#e9c27a');
+    else if (best !== null) text(`自己ベスト ${best.toFixed(1)} cm`, CX, 538, 20, '#b9a988', { weight: 'normal' });
+  } else {
+    text('無念……', CX, 190, 64, '#f4ead4', { stroke: 6 });
+    text(s.result === 'early' ? '早すぎた' : '遅すぎた', CX, 300, 40, '#e05a4f');
+    text(s.result === 'early' ? '刀はまだ両手の間に来ていなかった' : '我慢しすぎて、斬られた', CX, 370, 20, '#d9c9a6', { weight: 'normal' });
+    if (best !== null) text(`自己ベスト ${best.toFixed(1)} cm`, CX, 538, 20, '#b9a988', { weight: 'normal' });
+  }
+  button('もう一度', ...RB.again, true);
+  ctx.fillStyle = '#1c1b1e'; rr(RB.post[0] - 84, RB.post[1] - 34, 168, 68, 6); ctx.fill();
+  ctx.strokeStyle = 'rgba(233,220,192,.6)'; ctx.lineWidth = 2; ctx.stroke();
+  text('Xでポスト', RB.post[0], RB.post[1] + 1, 24, '#ffffff');
+  button('タイトルへ', ...RB.title, false);
+  ctx.globalAlpha = 1;
+}
+function resultTap(x, y) {
+  if (st.t < 0.6) return;
+  if (inBox(x, y, ...RB.again)) startGame();
+  else if (inBox(x, y, ...RB.post)) {
+    const u = 'https://twitter.com/intent/tweet?text=' + encodeURIComponent(shareText()) + '&url=' + encodeURIComponent(SHARE_URL);
+    try { if (!window.open(u, '_blank')) location.href = u; } catch (e) { location.href = u; }
+  }
+  else if (inBox(x, y, ...RB.title)) scene = 'title';
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  update(dt);
+  ctx.fillStyle = '#120d0a'; ctx.fillRect(0, 0, W, H);
+  if (scene === 'title') drawTitle(); else drawGame();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.GAMAN = { get st() { return st; }, set scene(v) { scene = v; }, get scene() { return scene; }, startGame, tap, P_START, P_END, shareText, RB, drawDojo };
+}
+</script>
+</body>
+</html>
